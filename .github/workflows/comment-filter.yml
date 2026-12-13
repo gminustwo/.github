@@ -1,0 +1,35 @@
+# Comment filter, shared by the gminustwo repositories: removes comments that pass malware off as a fix ("open
+# PowerShell and paste this"). What it removes and how: comment-filter/comment_filter.py. Each repository calls this file
+# from its own .github/workflows/comment-filter.yml (comment-filter/caller.yml is the copy to use), so a change to the
+# rules here works everywhere at once.
+#
+# Security: no issue or comment text is ever put into this file's expressions or a shell. The script reads the post from
+# the event file and only compares it with its rules. The token can write issues, pull request comments and discussions of
+# the calling repository, and nothing else.
+name: Comment filter (shared)
+on:
+  workflow_call:
+    inputs:
+      dry_run:
+        description: Only say what would be removed
+        type: boolean
+        default: false
+
+jobs:
+  filter:
+    if: github.event.sender.type != 'Bot'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      issues: write
+      pull-requests: write
+      discussions: write
+    steps:
+      - name: Check the post
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          MODE: ${{ github.event_name == 'workflow_dispatch' && 'sweep' || 'event' }}
+        run: |
+          gh api repos/gminustwo/.github/contents/comment-filter/comment_filter.py -H "Accept: application/vnd.github.raw" > "$RUNNER_TEMP/comment_filter.py"
+          python3 -I "$RUNNER_TEMP/comment_filter.py" "$MODE"
