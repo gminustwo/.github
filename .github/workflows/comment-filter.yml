@@ -1,6 +1,6 @@
 # Comment filter, shared by the gminustwo repositories: removes comments that pass malware off as a fix ("open
-# PowerShell and paste this"). What it removes and how: comment-filter/comment_filter.py. Each repository calls this file
-# from its own .github/workflows/comment-filter.yml (comment-filter/caller.yml is the copy to use), so a change to the
+# PowerShell and paste this") and stars out foul language. What it does and how: comment-filter/comment_filter.py. Each
+# repository calls this file from its own .github/workflows/comment-filter.yml (comment-filter/caller.yml is the copy to use), so a change to the
 # rules here works everywhere at once.
 #
 # Security: no issue or comment text is ever put into this file's expressions or a shell. The script reads the post from
@@ -11,7 +11,7 @@ on:
   workflow_call:
     inputs:
       dry_run:
-        description: Only say what would be removed
+        description: Only say what would be done
         type: boolean
         default: false
 

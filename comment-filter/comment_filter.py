@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Removes comments that pass malware off as a fix.
+"""Removes comments that pass malware off as a fix, and stars out foul language.
 
-The spam all works the same way: "I had the exact same problem, this fixed it completely. Open PowerShell and paste
+The malware spam all works the same way: "I had the exact same problem, this fixed it completely. Open PowerShell and paste
 this", then a line that downloads a script from a hidden address and runs it. What happens to a post by someone who
 isn't part of the project:
 
@@ -12,6 +12,10 @@ isn't part of the project:
            with a password                                     -> comment hidden as spam (Unhide brings it back)
 
 An issue or a discussion can't be deleted from here: "sure" cuts the command out of it, "likely" leaves it alone.
+
+Foul language is starred out (s***) and the rest of the post stays, titles too; a comment with a slur is also hidden as
+abuse. Code blocks, links and @names are left as they are, and so are mild words (damn, crap, ass).
+
 Every action goes into the run's summary, with the commands cut out. Nothing from a post is ever run, or put in a shell.
 
   comment_filter.py event    the post in GITHUB_EVENT_PATH
@@ -61,6 +65,33 @@ LIKELY = [(name, re.compile(rule, re.I | re.S)) for name, rule in (
     ("archive with a password",
      r"(?:https?://(?!github\.com/user-attachments/)|\.(?:zip|rar|7z)\b).{0,400}?\bpass(?:word|code)?\s*(?:is\b|[:=])\s*\S"),
 )]
+
+
+SLURS = re.compile(r"\b(?:n[i1!]+gg+(?:er|a|uh)s?|fagg+[oi]ts?|gooks?|trann(?:y|ies)|wetbacks?)\b", re.I)
+SWEARS = re.compile(r"\b(?:" + "|".join((
+    # "shit" only as a word of its own: Yoshitaka, Matsushita
+    r"\w*fu+c+k+\w*|f[\W_]u[\W_]c[\W_]k(?:ing|er|ed)?|ph+u+ck+\w*|fuk(?:ing?|er)s?",
+    r"(?:bull|horse|dip|ape|bat|dog)?sh[i1!]+t+(?:e|s|y|ty|tier|tiest|ting|ted|heads?|shows?|holes?|loads?|storms?|post\w*)?",
+    r"b[i1!]+tch(?:es|y|ing|ed|in)?|cunts?|(?:ass|arse)[- ]?holes?|(?:dumb|jack)ass(?:es)?|dick(?:head|wad|face)s?|cocksuck\w*",
+    r"puss(?:y|ies)|twats?|wank(?:ers?|ing)?|whores?|slut(?:s|ty)?|bastards?|retarded|fags?",
+    r"putas?|mierdas?|pendej[oa]s?|gilipollas|joder|coño|cabr[oó]n(?:es)?|caralho|porra|merdas?|foda-se",       # Spanish, Portuguese
+    r"merdes?|putain|connards?|connasses?|encul[ée]s?|salopes?|cazzo|vaffanculo|stronz[oi]|kurwa",              # French, Italian, Polish
+    r"schei(?:ß|ss)e?\w*|arschl(?:och|öcher)|fotzen?|hurens(?:ohn|öhne)|wichser|бля(?:дь|ть)?|сука|хуй\w*|пизд\w*",  # German, Russian
+)) + r")\b", re.I)
+KEEP = re.compile(r"```.*?(?:```|\Z)|~~~.*?(?:~~~|\Z)|`[^`\n]+`|https?://\S+|\]\([^)\s]{0,500}\)|<[^<>\n]+>|(?<!\w)@[\w-]+", re.S)
+
+
+def mask(text, star="\\*"):
+    """The text with foul words starred out, outside code, links and names. A title isn't Markdown: star="*"."""
+    def stars(part):
+        for rule in (SLURS, SWEARS):
+            part = rule.sub(lambda m: m.group()[0] + star * (len(m.group()) - 1), part)
+        return part
+    out, at = [], 0
+    for m in KEEP.finditer(text):
+        out += [stars(text[at:m.start()]), m.group()]
+        at = m.end()
+    return "".join(out) + stars(text[at:])
 
 
 def plain(text):
@@ -153,28 +184,36 @@ EDIT = {"issue": ("updateIssue", "id"), "issue comment": ("updateIssueComment", 
 
 def handle(post, repo):
     """Judges one post and acts on it. Returns the line for the summary, or None."""
-    if post["assoc"] in TRUSTED or post["login"] in BOT or not post["body"]:
+    if post["assoc"] in TRUSTED or post["login"] in BOT:
         return None
-    verdict, reason = judge(post["body"])
+    old, title, done = post["body"], post["title"], []
+    verdict, reason = judge(old)
     comment = post["kind"].endswith("comment")
-    if not verdict or (verdict == "likely" and not comment):
-        return None
-    if verdict == "likely":
-        done = "hid"
-        if not DRY:
-            change("minimizeComment", {"subjectId": post["id"], "classifier": "SPAM"})
-    elif verdict == "sure" and comment:
-        done = "deleted"
+    if verdict == "sure" and comment:
+        done.append(f"deleted ({reason})")
         if not DRY:
             change("deleteIssueComment" if post["kind"] == "issue comment" else "deleteDiscussionComment", {"id": post["id"]})
             warn(post, repo)
     else:
-        done = "cut the command out of"
-        if not DRY:
+        new = old
+        if verdict in ("sure", "quoted"):
+            new = cut(new)
+            done.append(f"command cut out ({reason})")
+        clean, clean_title = mask(new), mask(title, "*")
+        if (clean, clean_title) != (new, title):
+            done.append("foul language starred out")
+        if (clean, clean_title) != (old, title) and not DRY:
             name, key = EDIT[post["kind"]]
-            change(name, {key: post["id"], "body": cut(post["body"])})
-    text = re.sub(r"https?://", "", " ".join(cut(post["body"]).split()))[:300].replace("`", "'")
-    return f"- {'Would have: ' if DRY else ''}{done} the {post['kind']} by `{post['login']}` on {post['url']} ({reason})\n\n  `{text}`"
+            change(name, {key: post["id"], "body": clean} | ({"title": clean_title} if clean_title != title else {}))
+        hide = "ABUSE" if SLURS.search(plain(old)) else "SPAM" if verdict == "likely" else None
+        if hide and comment:
+            done.append("hidden as abuse (slur)" if hide == "ABUSE" else f"hidden as spam ({reason})")
+            if not DRY:
+                change("minimizeComment", {"subjectId": post["id"], "classifier": hide})
+    if not done:
+        return None
+    text = re.sub(r"https?://", "", " ".join(mask(cut(old), "*").split()))[:300].replace("`", "'")
+    return f"- {'(dry run) ' if DRY else ''}{post['kind']} by `{post['login']}`: {', '.join(done)}. {post['url']}\n\n  `{text}`"
 
 
 def from_event():
@@ -183,7 +222,7 @@ def from_event():
     thread = event.get("issue") or event.get("discussion")
     post = event.get("comment") or thread
     kind = ("issue" if "issue" in event else "discussion") + (" comment" if "comment" in event else "")
-    yield dict(kind=kind, id=post["node_id"], thread=thread["node_id"], body=post.get("body") or "", url=post["html_url"],
+    yield dict(kind=kind, id=post["node_id"], thread=thread["node_id"], body=post.get("body") or "", title=post.get("title") or "", url=post["html_url"],
                assoc=post.get("author_association"), login=(post.get("user") or {}).get("login", "ghost"))
 
 
@@ -196,14 +235,14 @@ def from_repo(repo):
         after = None
         while True:
             page = graphql(f"query($o:String!,$n:String!,$a:String){{repository(owner:$o,name:$n){{{what}(first:25,after:$a)"
-                           f"{{pageInfo{{hasNextPage endCursor}}nodes{{{post} {comments}}}}}}}}}", o=owner, n=name, a=after)["repository"][what]
+                           f"{{pageInfo{{hasNextPage endCursor}}nodes{{title {post} {comments}}}}}}}}}", o=owner, n=name, a=after)["repository"][what]
             for t in page["nodes"]:
                 kind = "discussion" if what == "discussions" else "issue"
                 found = [] if what == "pullRequests" else [(kind, t)]
                 for c in t["comments"]["nodes"]:
                     found += [(kind + " comment", x) for x in [c] + c.get("replies", {"nodes": []})["nodes"]]
                 for k, x in found:
-                    yield dict(kind=k, id=x["id"], thread=t["id"], body=x["body"], url=x["url"], assoc=x["authorAssociation"],
+                    yield dict(kind=k, id=x["id"], thread=t["id"], body=x["body"], title=x.get("title") or "", url=x["url"], assoc=x["authorAssociation"],
                                login=(x["author"] or {}).get("login", "ghost"))
             if not page["pageInfo"]["hasNextPage"]:
                 break
